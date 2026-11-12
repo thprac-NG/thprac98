@@ -14,13 +14,13 @@ org 100h
 start:
         jmp     real_start
 
-ENV_SEG_OFF     EQU 2Ch
+ENV_SEG_OFF     = 2Ch
 
-BS_MENU_WIDTH   EQU 21
-BS_MENU_HEIGHT  EQU 8
-FX_COUNT        EQU (BS_MENU_HEIGHT - 2)  ; Should be no greater than 6,
-                                          ; otherwise INT18h/04h won't work
-                                          ; properly.
+BS_MENU_WIDTH   = 21
+BS_MENU_HEIGHT  = 8
+FX_COUNT        = (BS_MENU_HEIGHT - 2)  ; Should be no greater than 6,
+                                        ; otherwise INT18h/04h won't work
+                                        ; properly.
 
 f1_text         db 'F1: Invincible', 0
 f2_text         db 'F2: Inf. Lives', 0
@@ -161,6 +161,8 @@ Z_PALETTE_SET_ALL_SHOW_SEGMENT  = 0E92h
 Z_PALETTE_SET_ALL_SHOW_OFFSET   = 01F0h
 GRZ_LOAD_SINGLE_SEGMENT         = 106Fh
 GRZ_LOAD_SINGLE_OFFSET          = 0A8Ch
+GAME_SWITCH_BINARY_SEGMENT      = 0E7Bh
+GAME_SWITCH_BINARY_OFFSET       = 00A2h
 
 ; REIIDEN.EXE modifications
 ; ==============================================================
@@ -287,6 +289,46 @@ inject_def inf_item_combo, 0, reiiden, 17CAh, 07BDh, 6
 ; Original assembly: call text_clear (provided by master.lib)
 ; Modified assembly: call my_1924_0364
 ;
+; esc_in_hit_quit_bugfix1 {
+;   0B50:14A9 | 80 3E AF 00 01 -> 9A yy yy xx xx
+; }, where "xxxx" is cseg, and "yyyy" is (offset esc_in_hit_quit_bugfix_proc).
+; esc_in_hit_quit_bugfix2 {
+;   0B50:15D6 | 80 3E AF 00 01 -> 9A yy yy xx xx
+; }, where "xxxx" is cseg, and "yyyy" is (offset esc_in_hit_quit_bugfix_proc).
+; The modifications of these patches (almost identical, take
+; esc_in_hit_quit_bugfix1 as an example):
+; - 0B50:14A9 | 80 3E AF 00 01    cmp    [word ptr player_is_hit], 1
+; + 0B50:14A9 | 9A yy yy xx xx    callf  esc_in_hit_quit_bugfix_proc
+; Check https://github.com/H-J-Granger/ReC98/commit/2c124cf83ce1feed38628d593a703f407509d572
+; for the C version of this modification.
+;
+; display_orb_while_hit {
+;   0B50:1397 | 75 1D -> 89 F6
+; }
+; Modification:
+;   0B50:138B | 83 3E E6 00 00    cmp     [word ptr orb_in_portal], 0
+;   0B50:1390 | 75 24             jne     0B50:13B6  ; skip rendering the orb
+;   0B50:1392 | 80 3E AF 00 00    cmp     [word ptr player_is_hit], 0
+; - 0B50:1397 | 75 1D             jnz     0B50:13B6  ; skip rendering the orb
+; + 0B50:1397 | 89 F6             mov     si, si  ; effectively nop
+; Check https://github.com/H-J-Granger/ReC98/commit/8f0bb34d93327208999f406c654679b7a4ebdfb0
+; for the C version of this modification.
+;
+; skip_ending_when_practise {
+;   0B50:29AF | 9A A2 00 7B 1E -> 9A yy yy xx xx
+;             |          ^^ ^^ (*1)
+; }
+; Original assembly: callf game_switch_binary
+; Modified assembly: callf lock_rank_patch_proc
+;
+; lock_rank_patch {
+;   0B50:27A4 | 83 3E 84 22 01 -> 9A yy yy xx xx
+; }
+; Original assembly: cmp [word ptr player_invincibility_time], 1
+; Modified assembly: callf lock_rank_patch_proc
+; Check https://github.com/H-J-Granger/ReC98/commit/df1abb04c1918bf7d6046f6799081fb456dd90d7
+; for the C version of this modification.
+;
 ; -----------------------
 ; (*1) This is an absolute call, the segment address might differ.
 
@@ -322,6 +364,12 @@ lock_rank_patch_org     db 083h, 03Eh, 084h, 022h, 001h
 lock_rank_patch_pat     db 09Ah
                         dw (offset lock_rank_patch_proc), 0
 inject_def lock_rank_patch 0, reiiden, 0B50h, 27A4h, 5
+
+skip_ending_when_practise_org   db 09Ah, 0A2h, 000h, 07Bh, 01Eh
+skip_ending_when_practise_pat   db 09Ah
+                                dw (offset skip_ending_when_practise_proc), 0
+skip_ending_when_practise_var   db 0, 0, 0, 1, 1
+inject_def skip_ending_when_practise 0, reiiden, 0B50h, 294Fh, 5
 
 ; --------------------------------------------------------------------------
 ; Function: my_0b50_0775
@@ -461,6 +509,26 @@ proc lock_rank_patch_proc far
         ret
         assume  ds:cseg
 endp lock_rank_patch_proc
+
+proc skip_ending_when_practise_proc far
+local @@game_switch_binary_off:word, @@game_switch_binary_seg:word
+        assume  ds:nothing
+
+        cmp     [byte ptr cs:playing_mode_slider.value], 1
+        jne     @@skip_set_inject_right_after_load_once
+        mov     [byte ptr cs:inject_right_after_load_once], 1
+@@skip_set_inject_right_after_load_once:
+
+        ; Hooked instruction
+        mov     bx, [cs:cur_psp]
+        lea     ax, [bx + 10h + GAME_SWITCH_BINARY_SEGMENT]
+        mov     [@@game_switch_binary_seg], ax
+        mov     [@@game_switch_binary_off], GAME_SWITCH_BINARY_OFFSET
+        call    [dword ptr @@game_switch_binary_off]
+
+        ret
+        assume  ds:cseg
+endp skip_ending_when_practise_proc
 
 ; Shingyoku Warps
 ; ======================
@@ -2586,7 +2654,118 @@ proc kikuri_init_proc far
         assume  ds:cseg
 endp kikuri_init_proc
 
-; Kongara warps
+; Kongara Warps
+; ============================
+; Check https://github.com/H-J-Granger/ReC98/commit/1b0845797755272536c28c97ccf8e110f6a3bb3b
+; for the C version of the modification in this section.
+;
+; kongara_init {
+;   2CDD:20CB | C6 06 2E 5D 01 -> 9A yy yy xx xx
+; } where "xxxx" is cseg, and "yyyy" is (offset kongara_init_proc).
+;
+; kongara_inc_p1_patterns_done {
+;   2CDD:21BD | A1 58 16 A3 8D 6B -> 9A yy yy xx xx 90
+; } where "xxxx" is cseg, and "yyyy" is
+;   (offset kongara_inc_p1_patterns_done_proc).
+; kongara_inc_p2_patterns_done {
+;   2CDD:240D | A1 58 16 A3 8D 6B -> 9A yy yy xx xx 90
+; } where "xxxx" is cseg, and "yyyy" is
+;   (offset kongara_inc_p2_patterns_done_proc).
+; kongara_inc_p3_patterns_done {
+;   2CDD:2650 | A1 58 16 A3 8D 6B -> 9A yy yy xx xx 90
+; } where "xxxx" is cseg, and "yyyy" is
+;   (offset kongara_inc_p3_patterns_done_proc).
+; The modifications of these patches (almost identical, take
+; kongara_inc_p1_patterns_done as an example):
+; - 2CDD:21BD | A1 58 16          mov     ax, [phase.pattern_cur]
+; - 2CDD:21C0 | A3 8D 6B          mov     [pattern_prev], ax
+; + 2CDD:21BD | 9A yy yy xx xx    callf   kongara_inc_p1_patterns_done_proc
+; - 2CDD:21C2 | 90                nop
+;
+; kongara_chk_p1_patterns_done {
+;   2CDD:223B | 83 3E 5A 16 07 -> 9A yy yy xx xx
+; } where "xxxx" is cseg, and "yyyy" is
+;   (offset kongara_chk_p1_patterns_done_proc).
+; kongara_chk_p2_patterns_done {
+;   2CDD:248B | 83 3E 5A 16 09 -> 9A yy yy xx xx
+; } where "xxxx" is cseg, and "yyyy" is
+;   (offset kongara_chk_p2_patterns_done_proc).
+; kongara_chk_p3_patterns_done {
+;   2CDD:26CE | 83 3E 5A 16 06 -> 9A yy yy xx xx
+; } where "xxxx" is cseg, and "yyyy" is
+;   (offset kongara_chk_p3_patterns_done_proc).
+; The modifications of these patches (almost identical, take
+; kongara_chk_p1_patterns_done as an example):
+; - 2CDD:223B | 83 3E 5A 16 07    cmp     [phase.patterns_done], 7
+; + 2CDD:223B | 9A yy yy xx xx    callf   kongara_chk_p1_patterns_done_proc
+;
+; kongara_skip_opening1 {
+;   2CDD:01D2 | 57 9A 08 00 73 21 59 03 FE -> 9A yy yy xx xx E9 CF 00 90
+;             |             ^^ ^^ (*1)
+; } where "xxxx" is cseg, and "yyyy" is (offset kongara_skip_opening1_proc).
+; Modification:
+; - 2CDD:01D2 | 57                push    di
+; - 2CDD:01D3 | 9A 08 00 73 21    callf   z_vsync_wait_and_scrollup
+; - 2CDD:01D8 | 59                pop     cx
+; - 2CDD:01D9 | 03 FE             add     di, si
+; + 2CDD:01D2 | 9A yy yy xx xx    callf   kongara_skip_opening1_proc
+; + 2CDD:01D7 | E9 CF 00          jmp     2CDD:02A9   ; skip the entire loop
+; + 2CDD:01DA | 90                nop
+;
+; kongara_skip_opening2 {
+;   2CDD:030E | 6A 28 9A 04 00 36 1E 83 C4 0A 33 F6 ->
+;             |                ^^ ^^ (*1)
+;             | 83 C4 08 9A yy yy xx xx E9 91 00 90
+; } where "xxxx" is cseg, and "yyyy" is (offset kongara_skip_opening2_proc).
+;   2CDD:0301 | 6A 06             push    6
+;   2CDD:0303 | 1E                push    ds
+;   2CDD:0304 | 68 C3 16          push    16C3h  ; offset to "boss8.grz"
+;   2CDD:0307 | 6A 06             push    6
+;   2CDD:0309 | 9A 8C 0A 6F 20    call    grz_load_single         ; delayed sp+8
+; - 2CDD:030E | 6A 28             push    28h
+; - 2CDD:0310 | 9A 04 00 36 1E    call    frame_delay             ; delayed sp+2
+; - 2CDD:0315 | 83 C4 0A          add     sp, 10                  ; sp+10
+; - 2CDD:0318 | 33 F6             xor     si, si
+; + 2CDD:030E | 83 C4 08          add     sp, 8                   ; sp+8
+; + 2CDD:0311 | 9A yy yy xx xx    callf   kongara_skip_opening2_proc
+; + 2CDD:0316 | E9 91 00          jmp     2CDD:03AA  ; jump to siddham rendering
+; + 2CDD:0319 | 90                nop
+;
+; kongara_skip_opening3 {
+;   2CDD:03E2 | 33 FF EB 3A A0 0B 07 -> 9A yy yy xx xx EB 3C
+; } where "xxxx" is cseg, and "yyyy" is (offset kongara_skip_opening3_proc).
+; - 2CDD:03E2 | 33 FF             xor     di, di
+; - 2CDD:03E4 | EB 3A             jmp     2CDD:0420
+; - 2CDD:03E6 | A0 0B 07          mov     al, z_Palettes[0x9].c.r
+; + 2CDD:03E2 | 9A yy yy xx xx    callf   kongara_skip_opening3_proc
+; + 2CDD:03E7 | EB 3C             jmp     2CDD:0425  ; skip the entire loop
+;
+; kongara_set_p1_attack {
+;   2CDD:2196 | 9A 08 16 00 10 BB 03 00 -> 9A yy yy xx xx EB 20 90
+;             |          ^^ ^^ (*1)
+; } where "xxxx" is cseg, and "yyyy" is (kongara_set_p1_attack_proc).
+; kongara_set_p2_attack {
+;   2CDD:23E6 | 9A 08 16 00 10 BB 04 00 -> 9A yy yy xx xx EB 20 90
+;             |          ^^ ^^ (*1)
+; } where "xxxx" is cseg, and "yyyy" is (kongara_set_p2_attack_proc).
+; kongara_set_p3_attack {
+;   2CDD:2629 | 9A 08 16 00 10 BB 03 00 -> 9A yy yy xx xx EB 20 90
+;             |          ^^ ^^ (*1)
+; } where "xxxx" is cseg, and "yyyy" is (kongara_set_p3_attack_proc).
+; kongara_set_p4_attack {
+;   2CDD:291F | 9A 08 16 00 10 BB 0C 00 -> 9A yy yy xx xx EB 20 90
+;             |          ^^ ^^ (*1)
+; } where "xxxx" is cseg, and "yyyy" is (kongara_set_p4_attack_proc).
+; The modifications of these patches (almost identical, take
+; kongara_chk_p1_patterns_done as an example):
+; - 2CDD:2196 | 9A 08 16 00 10    callf   irand
+; - 2CDD:219B | BB 03 00          mov     bx, 3
+; + 2CDD:2196 | 9A yy yy xx xx    callf   kongara_set_p1_attack_proc
+; + 2CDD:219B | EB 20             jmp     2CDD:21BD  ; skip setting pattern_cur
+; + 2CDD:219D | 90                nop
+;
+; -----------------------
+; (*1) This is an absolute call, the segment address might differ.
 
 kongara_init_org                        db 0C6h, 006h, 02Eh, 05Dh, 001h
 kongara_init_pat                        db 09Ah
@@ -2598,7 +2777,7 @@ kongara_inc_p1_patterns_done_pat \
         db 09Ah
         dw (offset kongara_inc_p1_patterns_done_proc), 0
         db NOP_1BYTE
-inject_def kongara_inc_p1_patterns_done 0, reiiden, 2CDDh, 218Dh, 6
+inject_def kongara_inc_p1_patterns_done 0, reiiden, 2CDDh, 21BDh, 6
 
 kongara_chk_p1_patterns_done_org        db 083h, 03Eh, 05Ah, 016h, 007h
 kongara_chk_p1_patterns_done_pat \
@@ -3053,13 +3232,13 @@ inject_def hook_start_continue, 0, op, 0A1Ch, 0751h, 6
 ; The segment and offset of the variable `resident` (of type resident_t far)
 ; defined in
 ; https://github.com/H-J-Granger/ReC98/blob/b6ba5b0a529edbb31efdf8c0e939263804f8ee47/th01/core/resstuff.cpp#L11 .
-RESSTUFF_CPP_RESIDENT_SEG       EQU 1229h
-RESSTUFF_CPP_RESIDENT_OFF       EQU 1C56h
+RESSTUFF_CPP_RESIDENT_SEG       = 1229h
+RESSTUFF_CPP_RESIDENT_OFF       = 1C56h
 
 ; The offset of the variable `opts` (of type cfg_options_t far) defined in
 ; https://github.com/H-J-Granger/ReC98/blob/b6ba5b0a529edbb31efdf8c0e939263804f8ee47/th01/op_01.cpp#L67-L72 .
 ; (Its segment is the same as `resident`)
-OP_01_CPP_OPTS_OFF              EQU 0090h
+OP_01_CPP_OPTS_OFF              = 0090h
 
 ; --------------------------------------------------------------------------
 ; Function: hooked_resident_create_and_stuff_set
@@ -3185,11 +3364,11 @@ local @@end_and_verdict_and_regist_animate:dword, \
         pushfd
 
         mov     bx, [cur_psp]
-        lea     ax, [bx + 10 + END_AND_VERDICT_AND_REGIST_ANIMATE_SEGMENT]
+        lea     ax, [bx + 10h + END_AND_VERDICT_AND_REGIST_ANIMATE_SEGMENT]
         mov     [word ptr @@end_and_verdict_and_regist_animate + 2], ax
         mov     [word ptr @@end_and_verdict_and_regist_animate], \
                 END_AND_VERDICT_AND_REGIST_ANIMATE_OFFSET
-        lea     ax, [bx + 10 + VERDICT_ANIMATE_AND_REGIST_MENU_SEGMENT]
+        lea     ax, [bx + 10h + VERDICT_ANIMATE_AND_REGIST_MENU_SEGMENT]
         mov     [word ptr @@verdict_animate_and_regist_menu + 2], ax
         mov     [word ptr @@verdict_animate_and_regist_menu], \
                 VERDICT_ANIMATE_AND_REGIST_MENU_OFFSET
@@ -3286,7 +3465,8 @@ reiiden_unconditionals  dw (offset stage_num_animate), \
                            (offset esc_in_hit_quit_bugfix1), \
                            (offset esc_in_hit_quit_bugfix2), \
                            (offset display_orb_while_hit), \
-                           (offset lock_rank_patch), 0FFFFh
+                           (offset lock_rank_patch), \
+                           (offset skip_ending_when_practise_proc), 0FFFFh
 
 op_unconditionals       dw (offset practise_menu_part1), \
                            (offset practise_menu_part2), \
@@ -4798,7 +4978,8 @@ patch_cs_positions      dw (offset stage_num_animate_pat + 3), \
                            (offset esc_in_hit_quit_bugfix1_pat + 3), \
                            (offset esc_in_hit_quit_bugfix2_pat + 3), \
                            (offset lock_rank_patch_pat + 3), \
-                           (offset hook_start_continue_pat + 3)
+                           (offset hook_start_continue_pat + 3), \
+                           (offset skip_ending_when_practise_pat + 3)
                         dw (offset enter_ending_pat + 3)
                         dw (offset shingyoku_p2_attack_pat + 3), \
                            (offset shingyoku_init_pat + 3), \
