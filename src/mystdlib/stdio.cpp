@@ -12,6 +12,7 @@
 struct FILE_ {
   int file_handle;
   char *in_buffer, *out_buffer;
+  uint8_t access_mode;    // 0: Read-Only 1: Write-Only 2: Read/Write
   unsigned char in_pos;   // index of the character to be read next
   unsigned char in_tail;  // length of the valid characters in the input buffer
   unsigned char out_pos;  // index of the slot to store the next output
@@ -41,6 +42,8 @@ void stdio_init(void) {
   }
   stdout_content.file_handle = 1;
   stderr_content.file_handle = 2;
+  stdin_content.access_mode = 0;
+  stdout_content.access_mode = stderr_content.access_mode = 1;
   return;
 }
 
@@ -125,6 +128,7 @@ FILE_* fopen_(const char far* filename, const char far* mode) {
     intdos(&in_reg, &out_reg);
   }
   ret->in_pos = ret->in_tail = ret->out_pos = 0;
+  ret->access_mode = access_mode;
   return ret;
 }
 
@@ -133,6 +137,30 @@ int fclose_(FILE_* stream) {
   if (fflush_(stream) == EOF) {
     return EOF;
   }
+
+  // Set the timestamp of the file if being written to
+  if (stream->access_mode != 0x00) {
+    // Get system date and time
+    int year;
+    int8_t month, day, hour, minute, second;
+    in_reg.h.ah = 0x2A;
+    intdos(&in_reg, &out_reg);
+    year = out_reg.x.cx;
+    month = out_reg.h.dh;
+    day = out_reg.h.dl;
+    in_reg.h.ah = 0x2C;
+    intdos(&in_reg, &out_reg);
+    hour = out_reg.h.ch;
+    minute = out_reg.h.cl;
+    second = out_reg.h.dh;
+    // Set the last-written date and time of the file
+    in_reg.x.ax = 0x5701;
+    in_reg.x.bx = stream->file_handle;
+    in_reg.x.cx = (second / 2) | (minute << 5) | (hour << 11);
+    in_reg.x.dx = day | (month << 5) | ((year - 1980) << 9);
+    intdos(&in_reg, &out_reg);
+  }
+
   in_reg.h.ah = 0x3E;
   in_reg.x.bx = stream->file_handle;
   intdos(&in_reg, &out_reg);
@@ -323,4 +351,18 @@ void _fputs_(const char far* str) {
   putchar('\r');
   putchar('\n');
   return;
+}
+
+int remove_(const char far* filename) {
+  REGS in_reg, out_reg;
+  SREGS sreg;
+  in_reg.h.ah = 0x41;
+  sreg.ds = FP_SEG(filename);
+  in_reg.x.dx = FP_OFF(filename);
+  intdosx(&in_reg, &out_reg, &sreg);
+  if (out_reg.x.cflag) {
+    errno_ = out_reg.x.ax;
+    return errno_;
+  }
+  return 0;
 }

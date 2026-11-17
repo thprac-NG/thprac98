@@ -1,0 +1,130 @@
+as=tasm32-d
+cxx=tcc
+lnk=tlink
+
+# Perform a make clean after modifying these variables
+# --------------------------------------------------------
+cpp_arg_1=-I..\3rdparty\master.lib\include -I..\3rdparty\ReC98 \
+-I..\3rdparty\printf -I.. -w -ms -wall
+cpp_arg_2=-v -3 -RT- -DANCIENT_CXX=1 -DPRINTF_INCLUDE_CONFIG_H=1
+
+asm_arg=/m5 /w2 /l /ml /i..\src
+lnk_com_arg=/tdc
+
+objs_from_cpp=$(objs_from_cpp1) $(objs_from_cpp2)
+objs_from_cpp1=utils.obj texts.obj menu.obj textsdef.obj version.obj \
+	license.obj launcher.obj tsrdata.obj
+objs_from_cpp2=mainwrpr.obj chars.obj tui.obj string.obj \
+	stdio.obj errno.obj printf.obj
+objs_containing_main=stub_hdr.obj comembed.obj main.obj
+
+objs_from_asm=str_impl.obj dos_impl.obj
+
+all_cpp_include_file=..\3rdparty\master.lib\include\master*.h \
+	..\3rdparty\printf\printf.h \
+	..\src\*.hpp ..\src\tui\*.hpp ..\src\mystdlib\*.hpp \
+	..\src\asmutils.hpp
+
+all_objs=$(objs_from_cpp) $(objs_from_asm)
+all_com=th01.com th02.com
+
+asmutils_filenames=`memcpy.asm `prntfrme.asm `sprnthex.asm `strcmpnc.asm \
+	`strlen.asm `tramprnt.asm
+all_asm_include_file=$(asmutils_filenames:`=..\src\asmutils) \
+	..\src\games\th0?_inc.asm ..\src\tui\tsrtui.asm \
+	..\src\tui\tsrtuidt.asm ..\src\inject.asm ..\src\hookint.asm \
+	..\src\interupt.asm ..\src\asmdefs.asm
+
+header_file=charange.hpp
+# --------------------------------------------------------
+
+main: com cppargs.tmp ..\src\tsrdata.hpp ..\src\tsrdata.cpp \
+		asm_to_obj cpp_to_obj thprac98.exe
+
+com: $(all_com)
+
+# C++ compiling.
+
+cpp_to_obj: $(objs_from_cpp) printf.obj
+
+update_obj_from_hpp: $(all_cpp_include_file)
+	del $(objs_from_cpp1)
+	del $(objs_from_cpp2)
+
+{..\src;..\src\mystdlib;..\src\tui;..\codegen}.cpp.obj:
+	echo CPP to OBJ
+	$(cxx) -c @cppargs.tmp $<
+
+# charange.obj: charange.hpp
+
+cppargs.tmp:
+	echo $(cpp_arg_1) > cppargs.tmp
+	echo $(cpp_arg_2) >> cppargs.tmp
+
+printf.obj: ..\3rdparty\printf\printf.c
+	$(cxx) -c -P @cppargs.tmp $**
+
+# Assembling
+
+asm_to_obj: $(objs_from_asm) entrance.obj
+
+update_obj_from_asm_snippets: $(all_asm_include_file)
+	del $(objs_from_asm)
+
+{..\src\games}.asm.com:
+	$(as) $(asm_arg) $<
+	$(lnk) $(lnk_com_arg) $&.obj
+
+{..\src;..\src\mystdlib;..\src\asmutils}.asm.obj:
+	$(as) $(asm_arg) $<
+
+# Code generating
+
+..\src\tsrdata.hpp: comembed.exe $(all_com)
+	del tsrdata.obj
+	comembed.exe 1 ..\src
+..\src\tsrdata.cpp: comembed.exe $(all_com)
+	del tsrdata.obj
+	comembed.exe 1 ..\src
+
+thprac98.exe: $(all_com) comembed.exe stub_hdr.exe main.exe
+	stub_hdr.exe main.exe thprac98.exe
+	copy main.map thprac98.map
+	comembed.exe 2
+
+# Creating .EXE file from .CPP files that includes `main_wrapper`
+
+link.tmp:
+	echo $(objs_from_cpp1:.obj=.obj +) > link.tmp
+	echo $(objs_from_cpp2:.obj=.obj +) >> link.tmp
+	echo $(objs_from_asm:.obj=.obj +) >> link.tmp
+
+link_exe=$(lnk) /m entrance.obj + @link.tmp $&.obj ,,, \
+		..\3rdparty\master.lib\include\masters.lib
+copy_exe=copy /y entrance.exe $&.exe
+copy_map=copy /y entrance.map $&.map
+
+comembed.exe: link.tmp entrance.obj $(all_objs) $(objs_containing_main)
+	$(link_exe)
+	$(copy_exe)
+	$(copy_map)
+stub_hdr.exe: link.tmp entrance.obj $(all_objs) $(objs_containing_main)
+	$(link_exe)
+	$(copy_exe)
+	$(copy_map)
+main.exe: link.tmp entrance.obj $(all_objs) $(objs_containing_main)
+	$(link_exe)
+	$(copy_exe)
+	$(copy_map)
+
+# Cleaning
+
+clean:
+	-del *.tmp
+	-del *.obj
+	-del *.exe
+	-del *.map
+	-del *.com
+	-del *.tmp
+	-del *.lst
+	-del swap*.$$$$$$

@@ -69,4 +69,7 @@ inline void puts_(char const *str) {
 #define _fputs _fputs_
 void _fputs_(char const far *str);
 
+#define remove remove_
+int remove_(const char far *filename);
+
 #endif  // #ifndef THPRAC98_SRC_MYSTDLIB_STDIO_HPP_

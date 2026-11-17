@@ -175,7 +175,7 @@ unsigned int get_hex(char *const str) {
   return ret;
 }
 
-int backpatch_com_offset(void) {
+int backpatch_com_offset(const char far *input_fn, const char far *output_fn) {
   int i = 0, j = 0, k = 0, ret = 0, ch = 0;
   long j2 = 0;
   unsigned int com_info_seg = 0, com_info_off = 0, header_size = 0;
@@ -189,6 +189,29 @@ int backpatch_com_offset(void) {
   if (ret) {
     goto safe_return;
   }
+
+  // Copy the input file to the output file
+  remove(output_fn);
+  fin = fopen(input_fn, "r");
+  if (fin == NULL) {
+    printf("Cannot open file %s.\r\n", (const char far *)(input_fn));
+    print_errno();
+    ret = 1;
+    goto safe_return;
+  }
+  fin2 = fopen(output_fn, "w");
+  if (fin2 == NULL) {
+    printf("Cannot open file %s.\r\n", (const char far *)(output_fn));
+    print_errno();
+    ret = 1;
+    goto safe_return;
+  }
+  while ((ch = fgetc(fin)) != EOF) {
+    fputc(ch, fin2);
+  }
+  fclose(fin);
+  fclose(fin2);
+  fin = fin2 = NULL;
 
   for (i = 1; i <= COM_FILE_COUNT; ++i) {
     found_label = false;
@@ -223,18 +246,18 @@ int backpatch_com_offset(void) {
     // ASCII value multiplied by 256^n modulo `HASH_MOD`, and then add the
     // contribution of the incoming character, which is simply its ASCII value.
     // The variable `discard_hash_multiplicator` stores (256^n mod HASH_MOD).
-    fin2 = fopen("thprac98.exe", "r");
+    fin2 = fopen(output_fn, "r");
     if (fin2 == NULL) {
-      puts("Cannot open file thprac98.exe.");
+      printf("Cannot open file %s." CRLF, output_fn);
       print_errno();
       ret = 1;
       goto safe_return;
     }
     // fin2: opened for the pointer for the incoming character in the sliding
     //       window of THPRAC98.EXE.
-    fin3 = fopen("thprac98.exe", "r");
+    fin3 = fopen(output_fn, "r");
     if (fin3 == NULL) {
-      puts("Cannot open file thprac98.exe.");
+      printf("Cannot open file %s." CRLF, output_fn);
       print_errno();
       ret = 1;
       goto safe_return;
@@ -280,16 +303,16 @@ int backpatch_com_offset(void) {
     fclose(fin);
     fin = fin2 = fin3 = NULL;
     if (com_data_pos == (unsigned long)(-1)) {
-      printf("Cannot find occurence of th0%d.com in thprac98.exe.\r\n", i);
+      printf("Cannot find occurence of th0%d.com in %s." CRLF, i, output_fn);
       print_errno();
       ret = 1;
       goto safe_return;
     }
 
     // Find where to backpatch the size & offset of TH0X.COM in the file
-    fin = fopen("entrance.map", "r");
+    fin = fopen("thprac98.map", "r");
     if (fin == NULL) {
-      puts("Cannot open file entrance.map.");
+      puts("Cannot open file thprac98.map.");
       print_errno();
       ret = 1;
       goto safe_return;
@@ -326,7 +349,7 @@ int backpatch_com_offset(void) {
     fclose(fin);
     fin = NULL;
     if (!found_label) {
-      printf("Cannot find label %s in entrance.map.\r\n",
+      printf("Cannot find label %s in thprac98.map.\r\n",
              (const char far *)(tmp_str));
       ret = 1;
       goto safe_return;
@@ -337,9 +360,9 @@ int backpatch_com_offset(void) {
       ret = 1;
       goto safe_return;
     }
-    fin = fopen("thprac98.exe", "r+");
+    fin = fopen(output_fn, "r+");
     if (fin == NULL) {
-      puts("Cannot open file thprac98.exe.");
+      printf("Cannot open input file %s." CRLF, output_fn);
       print_errno();
       ret = 1;
       goto safe_return;
@@ -353,7 +376,7 @@ int backpatch_com_offset(void) {
     for (j = 0; j < 4; ++j) {
       ch = fgetc(fin);
       if (ch == EOF) {
-        puts("An error occured when modifying thprac98.exe.");
+        printf("An error occured when modifying %s." CRLF, output_fn);
         print_errno();
         ret = 1;
         goto safe_return;
@@ -362,9 +385,9 @@ int backpatch_com_offset(void) {
     }
     if (magic_check != 0x99618848l) {
       printf(
-          "Magic number doesn't match at offset %08lX of thprac98.exe: \r\n"
+          "Magic number doesn't match at offset %08lX of %s: \r\n"
           "Expecting %08lXh, but found %08lXh.\r\n",
-          (unsigned long)(com_info_off), 0x99618848l, magic_check);
+          (unsigned long)(com_info_off), output_fn, 0x99618848l, magic_check);
       ret = 1;
       goto safe_return;
     }
@@ -378,10 +401,8 @@ int backpatch_com_offset(void) {
     fputc((com_file_size[i] >> 8) & 0xFF, fin);
     fclose(fin);
     fin = NULL;
-    printf(
-        "Patched dword %08lXh and word %04Xh into offset %08lXh in "
-        "THPRAC98.EXE.\r\n",
-        com_data_pos, com_file_size[i], com_info_off);
+    printf("Patched dword %08lXh and word %04Xh into offset %08lXh in %s.\r\n",
+           com_data_pos, com_file_size[i], com_info_off, output_fn);
   }
   ret = 0;
 safe_return:
@@ -426,8 +447,8 @@ int wrapped_main(int argc, char far **argv) {
            argc);
     return 1;
   }
-  if (argv[1][0] == '2' && argc != 2) {
-    printf("Incorrect argument count: Expecting 2 for mode 2, found %d.\r\n",
+  if (argv[1][0] == '2' && argc != 4) {
+    printf("Incorrect argument count: Expecting 4 for mode 2, found %d.\r\n",
            argc);
     return 1;
   }
@@ -436,6 +457,6 @@ int wrapped_main(int argc, char far **argv) {
   if (mode == 1) {
     return generate_tsrdata(argv[2]);
   } else {
-    return backpatch_com_offset();
+    return backpatch_com_offset(argv[2], argv[3]);
   }
 }

@@ -101,7 +101,7 @@ if not %2.==. goto :endNoArg
   :skpStHdr
 
   echo [INFO] Embedding .COM files...
-  copy mainentr.map entrance.map
+  copy mainentr.map thprac98.map
   %shell% comembed.exe 2
   if errorlevel 1 goto :errRet
 

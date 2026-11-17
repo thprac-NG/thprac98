@@ -10,6 +10,11 @@
 #define FP_SEG_(fp) ((unsigned)(void __seg*)(void __far*)(fp))
 #define FP_OFF_(fp) ((unsigned)(fp))
 
+#ifdef __INTELLISENSE__
+#undef MK_FP_
+#define MK_FP_(seg, ofs) ((void*)((seg << 4) + ofs))
+#endif
+
 #define WORDREGS WORDREGS_
 struct WORDREGS_ {
   unsigned short ax;
